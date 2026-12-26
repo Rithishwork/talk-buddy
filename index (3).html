@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Talk Buddy</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;font:17px/1.5 system-ui,sans-serif;text-align:center;padding:24px 16px;max-width:480px;margin:auto}
+button,input{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #8888}
+#call{width:170px;height:170px;border-radius:50%;background:#1d74d8;color:#fff;border:0;font-size:21px;margin:28px 0}
+#call.on{background:#c62f3b}
+input{width:100%;box-sizing:border-box;margin-bottom:8px}
+#status{min-height:26px;font-weight:600}
+#last{opacity:.75}
+</style>
+</head>
+<body>
+<h2>Talk Buddy</h2>
+<div id="setup">
+<p>Paste your Anthropic API key. It is saved only in this browser.</p>
+<input id="key" type="password" placeholder="sk-ant-..." autocomplete="off">
+<button id="save">Save key</button>
+</div>
+<div id="app" hidden>
+<button id="call">Start call</button>
+<div id="status" role="status"></div>
+<p id="last"></p>
+<button id="forget">Remove key</button>
+</div>
+<script>
+const $=id=>document.getElementById(id), K="talkbuddy_key";
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const SYSTEM="You are Buddy, a warm English speaking partner for a Tamil speaker. This is a live voice call. Answer their questions, share a little, and usually ask one follow-up question. Use simple English, 1 to 3 short sentences, plain text only, no emoji. If they make a grammar mistake, gently say the correct sentence in a few words, then continue the conversation. Ignore punctuation, since their words come from speech recognition.";
+let key="",on=false,busy=false,rec=null,history=[],session=0;
+try{key=localStorage.getItem(K)||""}catch(e){}
+const status=s=>$("status").textContent=s;
+function show(){$("setup").hidden=!!key;$("app").hidden=!key}
+$("save").onclick=()=>{key=$("key").value.trim();try{localStorage.setItem(K,key)}catch(e){}$("key").value="";show()};
+$("forget").onclick=()=>{end();key="";try{localStorage.removeItem(K)}catch(e){}show()};
+function end(msg){on=false;session++;busy=false;if(rec){rec.onend=null;rec.abort()}speechSynthesis.cancel();$("call").textContent="Start call";$("call").className="";status(msg||"")}
+function listen(){
+ if(!on||busy)return;
+ const mine=session;let text="",fail="";
+ rec=new SR();rec.lang="en-IN";rec.interimResults=true;rec.continuous=false;
+ rec.onresult=e=>{text=[...e.results].map(r=>r[0].transcript).join(" ");$("last").textContent="You: "+text};
+ rec.onerror=e=>fail=e.error;
+ rec.onend=()=>{
+  if(mine!==session)return;
+  if(["not-allowed","service-not-allowed","audio-capture","language-not-supported"].includes(fail))return end("Mic is blocked or unavailable ("+fail+"). Check browser permission.");
+  if(fail==="network")return end("Speech service network error. Try again.");
+  text.trim()?reply(text.trim()):setTimeout(listen,300);
+ };
+ status("Listening…");
+ try{rec.start()}catch(e){end("Could not start the mic. Tap Start call again.")}
+}
+function speak(text){
+ const mine=session;let done=false;
+ const next=()=>{if(done)return;done=true;clearTimeout(t);if(mine!==session)return;busy=false;setTimeout(listen,250)};
+ const u=new SpeechSynthesisUtterance(text);u.lang="en-IN";u.rate=.95;u.onend=u.onerror=next;
+ const t=setTimeout(next,4000+text.length*100);
+ busy=true;status("Buddy is speaking…");$("last").textContent="Buddy: "+text;
+ speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+async function reply(text){
+ const mine=session;busy=true;status("Thinking…");
+ const msgs=[...history.slice(-20),{role:"user",content:text}];
+ try{
+  const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:"claude-haiku-5-5",max_tokens:1000,system:SYSTEM,messages:msgs})});
+  const d=await r.json();
+  if(!r.ok)throw new Error(d.error?.message||r.status);
+  if(mine!==session)return;
+  const out=d.content.filter(c=>c.type==="text").map(c=>c.text).join(" ").trim()||"Sorry, could you say that again?";
+  history.push({role:"user",content:text},{role:"assistant",content:out});
+  speak(out);
+ }catch(e){if(mine===session)end("Error: "+e.message)}
+}
+$("call").onclick=()=>{
+ if(on)return end();
+ if(!SR||!window.speechSynthesis)return status("This browser has no voice support. Use Chrome on Android.");
+ on=true;session++;$("call").textContent="End call";$("call").className="on";
+ history=[];speak("Hi! I'm your English buddy. How was your day?");
+};
+show();
+</script>
+</body>
+</html>
